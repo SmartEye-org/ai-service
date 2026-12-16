@@ -116,20 +116,16 @@ def draw_face_detections(image, detections):
     
     for det in detections:
         x1, y1, x2, y2 = det.bbox.x1, det.bbox.y1, det.bbox.x2, det.bbox.y2
-        name = det.name
+        label_name = f"Face #{det.face_id}"
         confidence = det.confidence
-        
-        # Màu: Xanh lá nếu nhận diện được, Đỏ nếu Unknown
-        color = (0, 255, 0) if name != "Unknown" else (0, 0, 255)
-        
-        # Vẽ bounding box
+
+        color = (0, 255, 0) if confidence > 0 else (0, 0, 255)
         cv2.rectangle(img_result, (x1, y1), (x2, y2), color, 3)
-        
-        # Tạo label
+
         if confidence > 0:
-            label = f"{name} ({confidence:.2f})"
+            label = f"{label_name} ({confidence:.2f})"
         else:
-            label = f"{name}"
+            label = label_name
         
         # Vẽ label với background
         font = cv2.FONT_HERSHEY_SIMPLEX
@@ -199,7 +195,6 @@ def test_detect_face(stub, image_path: str, save_result: bool = False):
                 for det in response.detections:
                     bbox = det.bbox
                     print(f"   - Face {det.face_id}:")
-                    print(f"     Name: {det.name}")
                     print(f"     BBox: ({bbox.x1}, {bbox.y1}, {bbox.x2}, {bbox.y2})")
                     print(f"     Confidence: {det.confidence:.3f}")
                 
@@ -235,7 +230,7 @@ def main():
     
     parser = argparse.ArgumentParser(description='Test gRPC Detection Service')
     parser.add_argument('--host', default='localhost', help='Server host')
-    parser.add_argument('--port', type=int, default=8000, help='Server port')
+    parser.add_argument('--port', type=int, default=50051, help='Server port (default: 50051)')
     parser.add_argument('--image', help='Path to test image')
     parser.add_argument('--camera-id', default='camera-test', help='Camera ID')
     parser.add_argument('--test', choices=['all', 'health', 'person', 'face'], 
@@ -248,6 +243,7 @@ def main():
     server_address = f'{args.host}:{args.port}'
     print(f"🔌 Connecting to gRPC server: {server_address}")
     
+    channel = None
     try:
         channel = grpc.insecure_channel(server_address)
         stub = detection_service_pb2_grpc.DetectionServiceStub(channel)
@@ -286,7 +282,8 @@ def main():
         print(f"\n   Fatal Error: {e}")
         sys.exit(1)
     finally:
-        channel.close()
+        if channel is not None:
+            channel.close()
 
 
 if __name__ == '__main__':

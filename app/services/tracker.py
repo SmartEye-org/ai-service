@@ -1,65 +1,81 @@
 """
-PersonTracker — IoU-based multi-person tracker with stable track IDs.
-Tracks persons across frames without DeepSORT dependency (MVP friendly).
+PersonTracker — IoU-based multi-person tracker with stable cross-frame track IDs
+and sliding-window action smoothing.
 """
-from typing import Dict, List, Optional, Tuple
+from collections import Counter
 from dataclasses import dataclass, field
-from datetime import datetime
-import numpy as np
-import logging
-
-logger = logging.getLogger(__name__)
+from datetime import datetime, timezone
+from typing import Dict, List, Optional, Tuple
 
 
 @dataclass
 class Track:
-    """A tracked person with history."""
+    """A tracked person with smoothed behavior state."""
+
     track_id: str
-    bbox: List[int]           # [x1, y1, x2, y2]
+    bbox: List[int]  # [x1, y1, x2, y2]
     confidence: float
     action: str = "unknown"
-    age: int = 0              # frames since last seen
-    history: List[dict] = field(default_factory=list)
-    created_at: datetime = field(default_factory=datetime.now)
+    behavior_confidence: float = 0.0
+    age: int = 0
+    created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     camera_id: str = ""
-
-    # Behavior state machine
     action_history: List[str] = field(default_factory=list)
-    consecutive_action_count: int = 0
     last_confirmed_action: str = "unknown"
 
-    def update(self, bbox: List[int], confidence: float, action: str):
+    def update(
+        self,
+        bbox: List[int],
+        confidence: float,
+        action: str,
+        behavior_confidence: float = 0.0,
+    ) -> None:
+        """Update track state and apply 5-frame majority smoothing on action."""
         self.bbox = bbox
         self.confidence = confidence
+        self.behavior_confidence = behavior_confidence
         self.age = 0
 
-        # Smooth action — require 3 consecutive frames to confirm
         self.action_history.append(action)
         if len(self.action_history) > 5:
             self.action_history.pop(0)
 
-        # Most frequent action in window = confirmed
-        if self.action_history:
-            from collections import Counter
-            most_common = Counter(self.action_history).most_common(1)[0]
-            if most_common[1] >= 2:  # appeared at least twice in last 5 frames
-                self.last_confirmed_action = most_common[0]
+        most_common_action, count = Counter(self.action_history).most_common(1)[0]
+        if count >= 2:
+            self.last_confirmed_action = most_common_action
+        elif (
+            len(self.action_history) == 1
+            and action not in ("lying", "running", "unknown")
+        ):
+            # Allow immediate non-violation actions on frame 1 (e.g. single-image uploads)
+            # while still requiring >=2 frames before confirming violation actions.
+            self.last_confirmed_action = action
 
         self.action = self.last_confirmed_action
 
     @property
     def center(self) -> Tuple[float, float]:
-        x = (self.bbox[0] + self.bbox[2]) / 2
-        y = (self.bbox[1] + self.bbox[3]) / 2
-        return x, y
+        return (
+            (self.bbox[0] + self.bbox[2]) / 2,
+            (self.bbox[1] + self.bbox[3]) / 2,
+        )
 
     @property
     def area(self) -> float:
-        return (self.bbox[2] - self.bbox[0]) * (self.bbox[3] - self.bbox[1])
+        return max(0.0, float(self.bbox[2] - self.bbox[0])) * max(
+            0.0, float(self.bbox[3] - self.bbox[1])
+        )
 
 
 def compute_iou(box1: List[int], box2: List[int]) -> float:
-    """Compute Intersection over Union between two bounding boxes."""
+    """Compute Intersection over Union between two [x1, y1, x2, y2] bounding boxes."""
+    w1 = max(0, box1[2] - box1[0])
+    h1 = max(0, box1[3] - box1[1])
+    w2 = max(0, box2[2] - box2[0])
+    h2 = max(0, box2[3] - box2[1])
+    if w1 == 0 or h1 == 0 or w2 == 0 or h2 == 0:
+        return 0.0
+
     x1 = max(box1[0], box2[0])
     y1 = max(box1[1], box2[1])
     x2 = min(box1[2], box2[2])
@@ -69,27 +85,20 @@ def compute_iou(box1: List[int], box2: List[int]) -> float:
     if intersection == 0:
         return 0.0
 
-    area1 = (box1[2] - box1[0]) * (box1[3] - box1[1])
-    area2 = (box2[2] - box2[0]) * (box2[3] - box2[1])
-    union = area1 + area2 - intersection
-
-    return intersection / (union + 1e-6)
+    union = w1 * h1 + w2 * h2 - intersection
+    return float(intersection / (union + 1e-6))
 
 
 class PersonTracker:
-    """
-    Simple IoU-based multi-person tracker.
-    Assigns stable track IDs across frames using bbox overlap.
-    No GPU required — runs in ~1ms.
-    """
+    """Greedy IoU multi-person tracker assigning stable cross-frame track IDs."""
 
     def __init__(
         self,
         camera_id: str = "unknown",
         iou_threshold: float = 0.3,
-        max_age: int = 10,        # frames before track is removed
+        max_age: int = 15,
         id_prefix: str = "track",
-    ):
+    ) -> None:
         self.camera_id = camera_id
         self.iou_threshold = iou_threshold
         self.max_age = max_age
@@ -104,17 +113,10 @@ class PersonTracker:
         self._next_id += 1
         return tid
 
-    def update(
-        self,
-        detections: List[Dict],  # [{"bbox": [...], "confidence": ..., "action": ...}]
-    ) -> List[Track]:
-        """
-        Match detections to existing tracks or create new ones.
-        Returns list of active tracks with updated info.
-        """
+    def update(self, detections: List[Dict]) -> List[Track]:
+        """Match detections to active tracks or initialize new tracks."""
         self._frame_count += 1
 
-        # Age all existing tracks
         for track in self._tracks.values():
             track.age += 1
 
@@ -122,28 +124,25 @@ class PersonTracker:
             self._cleanup()
             return []
 
-        matched_track_ids = set()
+        matched_track_indices = set()
         matched_det_indices = set()
 
-        # Build IoU matrix
         track_ids = list(self._tracks.keys())
         det_bboxes = [d["bbox"] for d in detections]
         track_bboxes = [self._tracks[tid].bbox for tid in track_ids]
 
         if track_ids and det_bboxes:
-            iou_matrix = np.zeros((len(track_ids), len(det_bboxes)))
+            scored_pairs: List[Tuple[float, int, int]] = []
             for i, tbbox in enumerate(track_bboxes):
                 for j, dbbox in enumerate(det_bboxes):
-                    iou_matrix[i, j] = compute_iou(tbbox, dbbox)
+                    score = compute_iou(tbbox, dbbox)
+                    if score >= self.iou_threshold:
+                        scored_pairs.append((score, i, j))
 
-            # Greedy matching — highest IoU first
-            flat_indices = np.argsort(iou_matrix.ravel())[::-1]
-            for idx in flat_indices:
-                i, j = divmod(idx, len(det_bboxes))
-                if i in matched_track_ids or j in matched_det_indices:
+            scored_pairs.sort(key=lambda item: item[0], reverse=True)
+            for _score, i, j in scored_pairs:
+                if i in matched_track_indices or j in matched_det_indices:
                     continue
-                if iou_matrix[i, j] < self.iou_threshold:
-                    break
 
                 tid = track_ids[i]
                 det = detections[j]
@@ -151,27 +150,34 @@ class PersonTracker:
                     bbox=det["bbox"],
                     confidence=det.get("confidence", 1.0),
                     action=det.get("action", "unknown"),
+                    behavior_confidence=det.get("behavior_confidence", 0.0),
                 )
-                matched_track_ids.add(i)
+                matched_track_indices.add(i)
                 matched_det_indices.add(j)
 
-        # Create new tracks for unmatched detections
         for j, det in enumerate(detections):
             if j not in matched_det_indices:
                 new_id = self._new_track_id()
-                self._tracks[new_id] = Track(
+                track = Track(
                     track_id=new_id,
                     bbox=det["bbox"],
                     confidence=det.get("confidence", 1.0),
-                    action=det.get("action", "unknown"),
+                    behavior_confidence=det.get("behavior_confidence", 0.0),
                     camera_id=self.camera_id,
                 )
+                # Feed initial action into smoothing window consistently
+                track.update(
+                    bbox=det["bbox"],
+                    confidence=det.get("confidence", 1.0),
+                    action=det.get("action", "unknown"),
+                    behavior_confidence=det.get("behavior_confidence", 0.0),
+                )
+                self._tracks[new_id] = track
 
         self._cleanup()
         return [t for t in self._tracks.values() if t.age == 0]
 
-    def _cleanup(self):
-        """Remove stale tracks."""
+    def _cleanup(self) -> None:
         stale = [tid for tid, t in self._tracks.items() if t.age > self.max_age]
         for tid in stale:
             del self._tracks[tid]

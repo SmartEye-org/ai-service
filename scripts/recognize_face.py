@@ -2,22 +2,23 @@
 Test face recognition với InsightFace
 Nhận diện khuôn mặt từ ảnh mới
 """
+from pathlib import Path
+import sys
+
 import cv2
 import numpy as np
 from insightface.app import FaceAnalysis
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from app.core.utils import l2_normalize
+
 DB_PATH = "embeddings_data/face_db.npz"
-
-
-def l2_normalize(x, axis=-1, eps=1e-10):
-    """Normalize vector to unit length"""
-    return x / np.sqrt(np.maximum(np.sum(np.square(x), axis=axis, keepdims=True), eps))
 
 
 def load_db(path=DB_PATH):
     """Load face database"""
     print(f"Loading face database from {path}...")
-    data = np.load(path, allow_pickle=True)
+    data = np.load(path, allow_pickle=False)
     embeddings = data["embeddings"]   # shape (N, 512)
     names = data["names"]             # shape (N,)
     # Đảm bảo đã normalize

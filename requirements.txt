@@ -1,41 +1,33 @@
-# gRPC
-grpcio==1.60.0
-grpcio-tools==1.60.0
-protobuf==4.25.1
+# gRPC (aligned with generated proto stubs >=1.64.1)
+grpcio==1.64.1
+grpcio-tools==1.64.1
+protobuf==4.25.3
 
-insightface>=0.7.3  # ArcFace face recognition
-onnxruntime>=1.16.0  # ONNX runtime for InsightFace
-
-# Web Framework
+# Web Framework & WebSocket
 fastapi==0.104.1
 uvicorn[standard]==0.24.0
 python-multipart==0.0.6
 pydantic==2.5.0
 pydantic-settings==2.1.0
+websockets==12.0
 
 # Computer Vision & ML
 torch==2.7.0
 torchvision==0.21.0
-ultralytics>=8.3.0  # Version 8.3+ supports Python 3.13
+ultralytics>=8.3.0
 mediapipe>=0.10.0
+insightface>=0.7.3
+onnxruntime>=1.16.0
 opencv-python==4.10.0.84
-numpy>=1.26.0  # Python 3.13 compatible
+numpy>=1.26.0
 Pillow==10.1.0
-
 
 # Utilities
 python-dotenv==1.0.0
-orjson==3.9.10
+requests>=2.31.0
 
-# Development
+# Testing & Linting
 pytest==7.4.3
 pytest-asyncio==0.21.1
 httpx==0.25.2
-
-# WebSocket support
-python-socketio==5.11.0
-websockets==12.0
-aiofiles==23.2.1
-
-# Performance
-asyncio-throttle==1.0.2
+ruff>=0.6.0

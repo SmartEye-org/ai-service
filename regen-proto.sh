@@ -1,21 +1,15 @@
 #!/bin/bash
-# Regenerate gRPC Python bindings from proto file
-# Run this after modifying proto/detection_service.proto
+# Regenerate gRPC Python bindings from proto/detection_service.proto
+# Delegates to scripts/compile_proto.py so relative imports are patched cleanly.
 
-set -e
+set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR"
 
-echo "📦 Regenerating proto bindings..."
+PYTHON_BIN="python3"
+if [ -x "./venv/bin/python" ]; then
+    PYTHON_BIN="./venv/bin/python"
+fi
 
-python -m grpc_tools.protoc \
-    -I ./proto \
-    --python_out=./proto \
-    --grpc_python_out=./proto \
-    ./proto/detection_service.proto
-
-echo "✅ Proto bindings regenerated successfully!"
-echo ""
-echo "Generated files:"
-ls -la proto/*_pb2*.py
+"$PYTHON_BIN" scripts/compile_proto.py

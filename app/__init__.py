@@ -1,2 +1,2 @@
-"""Smart Residential AI Service"""
-__version__ = "0.1.0"
+"""SmartEyes AI Service package."""
+__version__ = "2.0.0"

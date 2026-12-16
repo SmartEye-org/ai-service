@@ -4,8 +4,12 @@ __pycache__/
 *.so
 .Python
 venv/
+.venv/
 env/
 ENV/
+.pytest_cache/
+.ruff_cache/
+.coverage
 
 # IDE
 .vscode/

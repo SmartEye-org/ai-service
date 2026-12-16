@@ -1,28 +1,37 @@
 """
-Wrapper script to run gRPC server
-Usage: python run_grpc_server.py [--port PORT] [--workers WORKERS]
+Entrypoint wrapper to run the SmartEyes gRPC Detection Server.
+Usage: python run_grpc_server.py [--port 50051] [--workers 4]
 """
-import sys
+import argparse
 from pathlib import Path
+import sys
 
-# Add project root to path
-sys.path.insert(0, str(Path(__file__).parent))
+# Ensure project root is on sys.path when executed directly
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-# Import and run gRPC server
 from app.api.grpc.server import serve
+from app.core.config import settings
+from app.core.logging import configure_logging
 
-if __name__ == '__main__':
-    import argparse
-    
-    parser = argparse.ArgumentParser(description='gRPC Detection Service')
-    parser.add_argument('--port', type=int, default=8000, help='Port to listen on (default: 8000)')
-    parser.add_argument('--workers', type=int, default=10, help='Max thread pool workers (default: 10)')
-    
+
+def main() -> None:
+    configure_logging(debug=settings.DEBUG)
+    parser = argparse.ArgumentParser(description="SmartEyes gRPC Detection Service")
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=settings.GRPC_PORT,
+        help=f"Port to listen on (default: {settings.GRPC_PORT})",
+    )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=settings.GRPC_MAX_WORKERS,
+        help=f"Max thread pool workers (default: {settings.GRPC_MAX_WORKERS})",
+    )
     args = parser.parse_args()
-    
-    print(f"🚀 Starting gRPC Detection Service...")
-    print(f"   Port: {args.port}")
-    print(f"   Workers: {args.workers}")
-    print()
-    
     serve(port=args.port, max_workers=args.workers)
+
+
+if __name__ == "__main__":
+    main()

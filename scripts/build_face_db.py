@@ -13,18 +13,18 @@ face_data/
   │   └── ...
 """
 import os
+from pathlib import Path
+import sys
+
 import cv2
 import numpy as np
 from insightface.app import FaceAnalysis
-from pathlib import Path
 
-DATA_DIR = "face_data"         # Thư mục chứa ảnh từng người
-DB_PATH = "embeddings_data/face_db.npz"  # File lưu database
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from app.core.utils import l2_normalize
 
-
-def l2_normalize(x, axis=-1, eps=1e-10):
-    """Normalize vector to unit length"""
-    return x / np.sqrt(np.maximum(np.sum(np.square(x), axis=axis, keepdims=True), eps))
+DATA_DIR = "face_data"
+DB_PATH = "embeddings_data/face_db.npz"
 
 
 def build_face_db():
