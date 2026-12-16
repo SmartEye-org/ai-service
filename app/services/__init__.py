@@ -1,12 +1,13 @@
-"""Services package"""
-from app.services.detection import DetectionService, get_detection_service
-from app.services.behavior_analyzer import BehaviorAnalyzer, get_behavior_analyzer
-from app.services.tracker import PersonTracker
+"""Computer vision inference, tracking, and streaming services."""
+from app.services.behavior_analyzer import BehaviorAnalyzer, VIOLATION_ACTIONS
+from app.services.detection_pipeline import DetectionPipeline, get_detection_service
+from app.services.tracker import PersonTracker, Track
 
 __all__ = [
-    'DetectionService',
-    'get_detection_service',
-    'BehaviorAnalyzer',
-    'get_behavior_analyzer',
-    'PersonTracker',
+    "BehaviorAnalyzer",
+    "DetectionPipeline",
+    "PersonTracker",
+    "Track",
+    "VIOLATION_ACTIONS",
+    "get_detection_service",
 ]

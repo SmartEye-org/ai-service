@@ -1,24 +1,24 @@
 """
-BehaviorAnalyzer — MediaPipe Pose-based behavior classification.
+BehaviorAnalyzer — Thread-safe MediaPipe Pose-based behavior classification.
 
 Actions detected:
-- standing   : person is upright, not moving much
-- walking    : legs alternating, moderate speed
-- running    : legs alternating, fast / high knee
-- sitting    : hips low, knees bent
-- lying      : body nearly horizontal
-- unknown    : pose not visible / low confidence
-
-Violation mapping:
-- lying     -> LYING violation (possible medical emergency)
-- running   -> RUNNING violation (no running in lobby/corridor)
+- standing : person is upright, minimal leg movement
+- walking  : legs alternating at moderate stride
+- running  : legs alternating rapidly / high stride
+- sitting  : hips low, knees near ankles
+- lying    : body nearly horizontal
+- unknown  : pose not visible or low confidence
 """
-import cv2
-import numpy as np
-import mediapipe as mp
-from typing import Dict, List, Optional, Tuple
-from datetime import datetime
+from __future__ import annotations
+
 import logging
+import threading
+from typing import TYPE_CHECKING, Any, Dict, List
+
+from app.core.utils import clamp_bbox
+
+if TYPE_CHECKING:
+    import numpy as np
 
 logger = logging.getLogger(__name__)
 
@@ -26,18 +26,17 @@ logger = logging.getLogger(__name__)
 NOSE = 0
 LEFT_SHOULDER = 11
 RIGHT_SHOULDER = 12
+LEFT_WRIST = 15
+RIGHT_WRIST = 16
 LEFT_HIP = 23
 RIGHT_HIP = 24
 LEFT_KNEE = 25
 RIGHT_KNEE = 26
 LEFT_ANKLE = 27
 RIGHT_ANKLE = 28
-LEFT_WRIST = 15
-RIGHT_WRIST = 16
 
-
-# Violation config — which actions trigger alerts
-VIOLATION_ACTIONS = {
+# Violation rules — actions that trigger security/safety alerts
+VIOLATION_ACTIONS: Dict[str, Dict[str, str]] = {
     "lying": {
         "type": "lying",
         "severity": "high",
@@ -50,48 +49,61 @@ VIOLATION_ACTIONS = {
     },
 }
 
+ACTION_TO_BEHAVIOR_TYPE: Dict[str, int] = {
+    "unknown": 0,
+    "standing": 1,
+    "sitting": 2,
+    "walking": 3,
+    "running": 4,
+    "lying": 5,
+    "fighting": 6,
+    "crowding": 7,
+}
+
+
+def action_to_behavior_type(action: str) -> int:
+    """Map action string to BehaviorType protobuf enum integer value."""
+    return ACTION_TO_BEHAVIOR_TYPE.get(action.lower(), 0)
+
 
 class BehaviorAnalyzer:
     """
     Analyzes human pose within a person bounding box to classify behavior.
-    Uses MediaPipe Pose — runs on CPU, ~15-30ms per person ROI.
+    Uses thread-local MediaPipe Pose Lite instances for safe concurrent inference.
     """
 
-    def __init__(self, min_detection_confidence: float = 0.5):
-        self.mp_pose = mp.solutions.pose
-        self.pose = self.mp_pose.Pose(
-            static_image_mode=True,   # Process each ROI independently
-            model_complexity=0,        # Lite model for speed
-            min_detection_confidence=min_detection_confidence,
-            min_tracking_confidence=0.5,
+    def __init__(self, min_detection_confidence: float = 0.4) -> None:
+        self.min_detection_confidence = min_detection_confidence
+        self._local = threading.local()
+        self._instances_lock = threading.Lock()
+        self._instances: List[Any] = []
+        logger.info(
+            "BehaviorAnalyzer configured with MediaPipe Pose Lite (conf=%.2f)",
+            min_detection_confidence,
         )
-        logger.info("BehaviorAnalyzer initialized with MediaPipe Pose Lite")
 
-    def analyze(self, frame: np.ndarray, bbox: List[int]) -> Dict:
-        """
-        Analyze behavior for a single person ROI.
+    def _get_pose(self) -> Any:
+        pose = getattr(self._local, "pose", None)
+        if pose is None:
+            import mediapipe as mp
 
-        Args:
-            frame: Full frame (BGR)
-            bbox:  [x1, y1, x2, y2] bounding box
+            pose = mp.solutions.pose.Pose(
+                static_image_mode=True,
+                model_complexity=0,
+                min_detection_confidence=self.min_detection_confidence,
+                min_tracking_confidence=0.5,
+            )
+            self._local.pose = pose
+            with self._instances_lock:
+                self._instances.append(pose)
+        return pose
 
-        Returns:
-            {
-                "action": str,          # walking/running/standing/sitting/lying/unknown
-                "confidence": float,    # pose detection confidence 0-1
-                "violation": bool,
-                "violation_type": str | None,
-                "violation_severity": str | None,
-                "keypoints": dict | None,
-            }
-        """
-        x1, y1, x2, y2 = bbox
+    def analyze(self, frame: np.ndarray, bbox: List[int]) -> Dict[str, Any]:
+        """Analyze behavior for a single person ROI in BGR frame."""
+        import cv2
+
         h, w = frame.shape[:2]
-
-        # Clamp to frame bounds
-        x1, y1 = max(0, x1), max(0, y1)
-        x2, y2 = min(w, x2), min(h, y2)
-
+        x1, y1, x2, y2 = clamp_bbox(bbox, w, h)
         if x2 <= x1 or y2 <= y1:
             return self._unknown_result()
 
@@ -100,30 +112,32 @@ class BehaviorAnalyzer:
             return self._unknown_result()
 
         rgb_roi = cv2.cvtColor(roi, cv2.COLOR_BGR2RGB)
-        results = self.pose.process(rgb_roi)
-
+        results = self._get_pose().process(rgb_roi)
         if not results.pose_landmarks:
             return self._unknown_result()
 
         landmarks = results.pose_landmarks.landmark
         action = self._classify_action(landmarks)
 
-        # Check violation
         violation_info = VIOLATION_ACTIONS.get(action)
-        violation = violation_info is not None
+        has_violation = violation_info is not None
 
         return {
             "action": action,
             "confidence": float(landmarks[NOSE].visibility),
-            "violation": violation,
-            "violation_type": violation_info["type"] if violation else None,
-            "violation_severity": violation_info["severity"] if violation else None,
-            "violation_description": violation_info["description"] if violation else None,
+            "violation": has_violation,
+            "violation_type": violation_info["type"] if has_violation else None,
+            "violation_severity": (
+                violation_info["severity"] if has_violation else None
+            ),
+            "violation_description": (
+                violation_info["description"] if has_violation else None
+            ),
             "keypoints": self._extract_keypoints(landmarks),
         }
 
-    def _classify_action(self, landmarks) -> str:
-        """Classify action from pose landmarks (normalized 0-1 coordinates)."""
+    def _classify_action(self, landmarks: Any) -> str:
+        """Classify action from normalized pose landmarks (0-1 coordinates)."""
         try:
             nose = landmarks[NOSE]
             l_hip = landmarks[LEFT_HIP]
@@ -135,7 +149,6 @@ class BehaviorAnalyzer:
             l_shoulder = landmarks[LEFT_SHOULDER]
             r_shoulder = landmarks[RIGHT_SHOULDER]
 
-            # Skip if core landmarks invisible
             if l_hip.visibility < 0.3 or r_hip.visibility < 0.3:
                 return "unknown"
 
@@ -145,35 +158,32 @@ class BehaviorAnalyzer:
             shoulder_y = (l_shoulder.y + r_shoulder.y) / 2
             nose_y = nose.y
 
-            # --- LYING: body nearly horizontal ---
-            # nose and hips close in Y, both low on frame
+            # Lying: body nearly horizontal (nose and hips aligned vertically)
             if abs(nose_y - hip_y) < 0.18:
                 return "lying"
 
-            # --- SITTING: hips higher than knees, knees near ankles ---
+            # Sitting: hips low, knees near ankle height
             if hip_y > 0.55 and (knee_y - ankle_y) < 0.18:
                 return "sitting"
 
-            # --- RUNNING: knees high, feet alternating far apart ---
+            # Running: high ankle vertical separation and raised upper body
             ankle_diff = abs(l_ankle.y - r_ankle.y)
             if ankle_diff > 0.18 and shoulder_y < 0.45:
                 return "running"
 
-            # --- WALKING: feet alternating, moderate ---
+            # Walking: moderate alternating stride
             if ankle_diff > 0.10:
                 return "walking"
 
-            # --- STANDING: upright, hips above midpoint ---
+            # Standing: upright posture
             if hip_y < 0.65:
                 return "standing"
 
             return "unknown"
-
         except (IndexError, AttributeError):
             return "unknown"
 
-    def _extract_keypoints(self, landmarks) -> Dict:
-        """Extract key pose points for downstream use."""
+    def _extract_keypoints(self, landmarks: Any) -> Dict[str, Dict[str, float]]:
         key_indices = {
             "nose": NOSE,
             "left_shoulder": LEFT_SHOULDER,
@@ -187,14 +197,15 @@ class BehaviorAnalyzer:
         }
         return {
             name: {
-                "x": round(landmarks[idx].x, 3),
-                "y": round(landmarks[idx].y, 3),
-                "visibility": round(landmarks[idx].visibility, 3),
+                "x": round(float(landmarks[idx].x), 3),
+                "y": round(float(landmarks[idx].y), 3),
+                "visibility": round(float(landmarks[idx].visibility), 3),
             }
             for name, idx in key_indices.items()
         }
 
-    def _unknown_result(self) -> Dict:
+    @staticmethod
+    def _unknown_result() -> Dict[str, Any]:
         return {
             "action": "unknown",
             "confidence": 0.0,
@@ -205,17 +216,12 @@ class BehaviorAnalyzer:
             "keypoints": None,
         }
 
-    def release(self):
-        self.pose.close()
-
-
-# Per-camera singleton instances
-_analyzers: Dict[str, BehaviorAnalyzer] = {}
-
-
-def get_behavior_analyzer(camera_id: str = "default") -> BehaviorAnalyzer:
-    """Get or create a BehaviorAnalyzer per camera."""
-    global _analyzers
-    if camera_id not in _analyzers:
-        _analyzers[camera_id] = BehaviorAnalyzer()
-    return _analyzers[camera_id]
+    def release(self) -> None:
+        """Close all thread-local MediaPipe Pose instances."""
+        with self._instances_lock:
+            for pose in self._instances:
+                try:
+                    pose.close()
+                except Exception as exc:
+                    logger.warning("Error closing Pose instance: %s", exc)
+            self._instances.clear()
